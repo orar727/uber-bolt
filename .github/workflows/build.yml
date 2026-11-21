@@ -58,8 +58,8 @@ jobs:
                   applicationId = "ro.calculatorcursa"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 20
-                  versionName = "3.3"
+                  versionCode = 21
+                  versionName = "3.4"
               }
 
               // cheie de semnare fixă: actualizările se instalează peste aplicația existentă, fără ștergere
@@ -246,6 +246,7 @@ jobs:
           import android.content.Context
           import org.json.JSONArray
           import org.json.JSONObject
+          import java.util.Calendar
 
           data class Fill(val id: Long, val date: Long, val liters: Double, val total: Double, val odo: Double)
 
@@ -352,6 +353,30 @@ jobs:
                   if (b != null) e.putString("last_b", b.toString()).putLong("last_bt", now)
                   if (u != null) e.putString("last_u", u.toString()).putLong("last_ut", now)
                   e.apply()
+              }
+
+              // ---------- ajutoare pentru săptămâni (luni–duminică) ----------
+              fun startOfWeekMs(ms: Long): Long {
+                  val c = Calendar.getInstance()
+                  c.timeInMillis = ms
+                  c.set(Calendar.HOUR_OF_DAY, 0)
+                  c.set(Calendar.MINUTE, 0)
+                  c.set(Calendar.SECOND, 0)
+                  c.set(Calendar.MILLISECOND, 0)
+                  val back = (c.get(Calendar.DAY_OF_WEEK) + 5) % 7
+                  c.add(Calendar.DAY_OF_MONTH, -back)
+                  return c.timeInMillis
+              }
+
+              // lunea (din ultimele 13 săptămâni) care cade pe ziua d din lună
+              fun mondayWithDay(d: Int): Long? {
+                  val c = Calendar.getInstance()
+                  c.timeInMillis = startOfWeekMs(System.currentTimeMillis())
+                  for (i in 0..12) {
+                      if (c.get(Calendar.DAY_OF_MONTH) == d) return c.timeInMillis
+                      c.add(Calendar.DAY_OF_MONTH, -7)
+                  }
+                  return null
               }
 
               // ---------- calcul săptămânal (valori editabile) ----------
@@ -547,7 +572,9 @@ jobs:
           package ro.calculatorcursa
 
           import android.content.Context
+          import android.graphics.Canvas
           import android.graphics.Color
+          import android.graphics.Paint
           import android.graphics.Typeface
           import android.graphics.drawable.GradientDrawable
           import android.text.InputType
@@ -734,6 +761,55 @@ jobs:
                   e.setPadding(dp(ctx, 14), dp(ctx, 12), dp(ctx, 14), dp(ctx, 12))
                   e.background = rounded(ctx, SURFACE2, 12, LINE, 1)
                   return e
+              }
+          }
+
+
+          // grafic simplu cu bare (o bară pe zi)
+          class BarChart(ctx: Context) : View(ctx) {
+              var values = DoubleArray(0)
+              var labels = arrayOf<String>()
+              var barColor = Ui.ACCENT
+              private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+
+              override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                  setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), Ui.dp(context, 150))
+              }
+
+              override fun onDraw(c: Canvas) {
+                  val n = values.size
+                  if (n == 0) return
+                  val w = width.toFloat()
+                  val h = height.toFloat()
+                  val labelH = Ui.dp(context, 22).toFloat()
+                  val topPad = Ui.dp(context, 18).toFloat()
+                  var maxV = 1.0
+                  for (v in values) if (v > maxV) maxV = v
+                  val slot = w / n
+                  val bw = slot * 0.56f
+                  val bottom = h - labelH
+                  val rad = Ui.dp(context, 6).toFloat()
+                  val small = Ui.dp(context, 4).toFloat()
+                  for (i in 0 until n) {
+                      val left = i * slot + (slot - bw) / 2f
+                      val bh = ((values[i] / maxV) * (bottom - topPad)).toFloat()
+                      if (values[i] > 0.0) {
+                          p.color = barColor
+                          c.drawRoundRect(left, bottom - bh, left + bw, bottom, rad, rad, p)
+                          p.color = Ui.TEXT
+                          p.textSize = Ui.dp(context, 11).toFloat()
+                          p.textAlign = Paint.Align.CENTER
+                          c.drawText(Ui.num(values[i], 0), left + bw / 2f, bottom - bh - small, p)
+                      } else {
+                          p.color = Ui.LINE
+                          c.drawRoundRect(left, bottom - small, left + bw, bottom, small, small, p)
+                      }
+                      p.color = Ui.MUTED
+                      p.textSize = Ui.dp(context, 12).toFloat()
+                      p.textAlign = Paint.Align.CENTER
+                      val lab = if (i < labels.size) labels[i] else ""
+                      c.drawText(lab, i * slot + slot / 2f, h - small, p)
+                  }
               }
           }
           EOF
@@ -1323,6 +1399,12 @@ jobs:
                   return r
               }
 
+              private fun dayIndex(ms: Long): Int {
+                  val c = Calendar.getInstance()
+                  c.timeInMillis = ms
+                  return (c.get(Calendar.DAY_OF_WEEK) + 5) % 7
+              }
+
               private fun tilePair(a: View, b: View): LinearLayout {
                   val r = LinearLayout(this)
                   r.orientation = LinearLayout.HORIZONTAL
@@ -1571,15 +1653,16 @@ jobs:
                   val monthStart = startOfMonth(now)
                   val weekStart = startOfWeek(now)
                   val fills = Store.fills(this)
-                  val starts = longArrayOf(dayStart, weekStart, monthStart, 0L)
-                  val names = listOf("Azi", "Săptămâna", "Luna", "Total")
+                  val starts = longArrayOf(dayStart, weekStart, monthStart, weekStartFor(-1))
+                  val ends = longArrayOf(Long.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE, weekStart)
+                  val names = listOf("Azi", "Săptămâna", "Luna", "Săptămâna trecută")
                   val kmS = DoubleArray(4)
                   val incS = DoubleArray(4)
                   val gplS = DoubleArray(4)
                   val tipS = DoubleArray(4)
                   for (sh in shifts) {
                       for (k in 0 until 4) {
-                          if (sh.start >= starts[k]) {
+                          if (sh.start >= starts[k] && sh.start < ends[k]) {
                               kmS[k] += sh.km
                               incS[k] += sh.bolt + sh.uber
                           }
@@ -1588,17 +1671,17 @@ jobs:
                   if (active) {
                       val ak = Store.activeKm(this)
                       for (k in 0 until 4) {
-                          if (Store.activeStart(this) >= starts[k]) kmS[k] += ak
+                          if (Store.activeStart(this) >= starts[k] && Store.activeStart(this) < ends[k]) kmS[k] += ak
                       }
                   }
                   for (f in fills) {
                       for (k in 0 until 4) {
-                          if (f.date >= starts[k]) gplS[k] += f.total
+                          if (f.date >= starts[k] && f.date < ends[k]) gplS[k] += f.total
                       }
                   }
                   for (t in Store.tips(this)) {
                       for (k in 0 until 4) {
-                          if (t.date >= starts[k]) tipS[k] += t.tip
+                          if (t.date >= starts[k] && t.date < ends[k]) tipS[k] += t.tip
                       }
                   }
                   val sum = Ui.card(this)
@@ -1606,7 +1689,7 @@ jobs:
                   val chipRow = LinearLayout(this)
                   chipRow.orientation = LinearLayout.HORIZONTAL
                   chipRow.setPadding(0, dp(10), 0, dp(4))
-                  val chipNames = listOf("Azi", "Săpt.", "Luna", "Total")
+                  val chipNames = listOf("Azi", "Săpt.", "Luna", "Trecută")
                   for (k in 0 until 4) {
                       val ch = Ui.chip(this, chipNames[k], k == statPeriod) {
                           statPeriod = k
@@ -1625,6 +1708,23 @@ jobs:
                   sum.addView(Ui.text(this, (if (pr >= 0.0) "+" else "") + Ui.num(pr, 0) + " lei", 46f, if (pr >= 0.0) Ui.GOOD else Ui.BAD, true))
                   sum.addView(tilePair(Ui.tile(this, "KILOMETRI", Ui.num(kmS[sp], 1), Ui.TEXT), Ui.tile(this, "ÎNCASAT", Ui.num(incS[sp], 0) + " lei", Ui.TEXT)))
                   sum.addView(tilePair(Ui.tile(this, "TIPS", Ui.num(tipS[sp], 0) + " lei", Ui.GOOD), Ui.tile(this, "GPL", Ui.num(gplS[sp], 0) + " lei", Ui.BAD)))
+                  val cw = if (sp == 3) weekStartFor(-1) else weekStartFor(0)
+                  val cwNext = if (sp == 3) weekStartFor(0) else weekStartFor(1)
+                  val dayVals = DoubleArray(7)
+                  for (sh in shifts) {
+                      if (sh.start >= cw && sh.start < cwNext) dayVals[dayIndex(sh.start)] += sh.bolt + sh.uber
+                  }
+                  for (tp in Store.tips(this)) {
+                      if (tp.date >= cw && tp.date < cwNext) dayVals[dayIndex(tp.date)] += tp.tip
+                  }
+                  val cap = Ui.text(this, "ÎNCASAT + TIPS PE ZILE • " + (if (sp == 3) "SĂPT. TRECUTĂ" else "SĂPT. ACEASTA"), 11f, Ui.MUTED, true)
+                  cap.setPadding(0, dp(16), 0, dp(4))
+                  sum.addView(cap)
+                  val chart = BarChart(this)
+                  chart.values = dayVals
+                  chart.labels = arrayOf("L", "Ma", "Mi", "J", "V", "S", "D")
+                  chart.barColor = Ui.ACCENT
+                  sum.addView(chart, Ui.lp(this, 0))
                   val foot = Ui.text(this, "Încasat = diferența de sold (final − început). Profit = încasat + tips − GPL din bonuri. O tură se numără în ziua în care a început.", 11f, Ui.MUTED)
                   foot.setPadding(0, dp(8), 0, 0)
                   sum.addView(foot)
@@ -1804,13 +1904,16 @@ jobs:
               private fun buildGpl(col: LinearLayout) {
                   val fills = Store.fills(this)
                   val nowMs = System.currentTimeMillis()
-                  val gStarts = longArrayOf(startOfDay(nowMs), startOfWeek(nowMs), startOfMonth(nowMs), 0L)
+                  val gStarts = longArrayOf(startOfDay(nowMs), startOfWeek(nowMs), startOfMonth(nowMs), weekStartFor(-1))
+                  val gEnds = longArrayOf(Long.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE, startOfWeek(nowMs))
+                  var gTotal = 0.0
                   val gSpent = DoubleArray(4)
                   val gLit = DoubleArray(4)
                   val gCnt = IntArray(4)
                   for (f in fills) {
+                      gTotal += f.total
                       for (k in 0 until 4) {
-                          if (f.date >= gStarts[k]) {
+                          if (f.date >= gStarts[k] && f.date < gEnds[k]) {
                               gSpent[k] += f.total
                               gLit[k] += f.liters
                               gCnt[k] += 1
@@ -1825,7 +1928,7 @@ jobs:
                   val gChips = LinearLayout(this)
                   gChips.orientation = LinearLayout.HORIZONTAL
                   gChips.setPadding(0, dp(10), 0, dp(4))
-                  val gNames = listOf("Azi", "Săpt.", "Luna", "Total")
+                  val gNames = listOf("Azi", "Săpt.", "Luna", "Trecută")
                   for (k in 0 until 4) {
                       val ch = Ui.chip(this, gNames[k], k == gp) {
                           gplPeriod = k
@@ -1840,7 +1943,21 @@ jobs:
                   bigGpl.setPadding(0, dp(10), 0, 0)
                   sum.addView(bigGpl)
                   sum.addView(tilePair(Ui.tile(this, "LITRI", Ui.num(gLit[gp], 1), Ui.TEXT), Ui.tile(this, "PREȚ MEDIU /L", Ui.num(avg, 2) + " lei", Ui.TEXT)))
-                  sum.addView(tilePair(Ui.tile(this, "ALIMENTĂRI", gCnt[gp].toString(), Ui.TEXT), Ui.tile(this, "TOTAL GENERAL", Ui.num(gSpent[3], 0) + " lei", Ui.MUTED)))
+                  sum.addView(tilePair(Ui.tile(this, "ALIMENTĂRI", gCnt[gp].toString(), Ui.TEXT), Ui.tile(this, "TOTAL GENERAL", Ui.num(gTotal, 0) + " lei", Ui.MUTED)))
+                  val gw = if (gp == 3) weekStartFor(-1) else weekStartFor(0)
+                  val gwNext = if (gp == 3) weekStartFor(0) else weekStartFor(1)
+                  val gDay = DoubleArray(7)
+                  for (f in fills) {
+                      if (f.date >= gw && f.date < gwNext) gDay[dayIndex(f.date)] += f.total
+                  }
+                  val gCap = Ui.text(this, "GPL PE ZILE • " + (if (gp == 3) "SĂPT. TRECUTĂ" else "SĂPT. ACEASTA"), 11f, Ui.MUTED, true)
+                  gCap.setPadding(0, dp(16), 0, dp(4))
+                  sum.addView(gCap)
+                  val gChart = BarChart(this)
+                  gChart.values = gDay
+                  gChart.labels = arrayOf("L", "Ma", "Mi", "J", "V", "S", "D")
+                  gChart.barColor = Ui.BAD
+                  sum.addView(gChart, Ui.lp(this, 0))
 
                   // consum și cost pe km, din kilometrii de bord de la alimentări
                   val withOdo = fills.filter { it.odo > 0.0 }.sortedBy { it.odo }
@@ -2334,7 +2451,7 @@ jobs:
                           Toast.makeText(this, "Nu pot deschide selectorul de fișiere", Toast.LENGTH_LONG).show()
                       }
                   })
-                  val ver = Ui.text(this, "FCM APP versiunea 3.3", 11f, Ui.MUTED)
+                  val ver = Ui.text(this, "FCM APP versiunea 3.4", 11f, Ui.MUTED)
                   ver.setPadding(0, dp(10), 0, 0)
                   bk.addView(ver)
                   col.addView(bk)
@@ -2557,6 +2674,14 @@ jobs:
               private var nOcrFail = 0
               private var nOffers = 0
               private var lastShotCode = "-"
+              private var cashView: TextView? = null
+              private var cashKey = ""
+              private var cashSavedKey = ""
+              private var cashSeenAt = 0L
+              private val boltCashRe = Regex("""Numerar\s+[îi]n\s+m[âa]n[ăa][^\d+\-−]{0,25}([+\-−]?\s?\d{1,3}(?:[. ]\d{3})*,\d{2})""", RegexOption.IGNORE_CASE)
+              private val uberCashRe = Regex("""Numerar\s+[îi]ncasat[^\d+\-−]{0,25}([+\-−]?\s?\d{1,3}(?:[. ]\d{3})*,\d{2})""", RegexOption.IGNORE_CASE)
+              private val rangeRe = Regex("""(?<!\d)(\d{1,2})\s*[–\-—]\s*\d{1,2}\s+[A-Za-zăâîșțĂÂÎȘȚ]{3,5}\.?""")
+              private val monLabelRe = Regex("""(?<!\d)(\d{1,2})\s+L(?![A-Za-z])""")
               private var zoneView: TextView? = null
               private var mapView: ImageView? = null
               private var geoNorm = ""
@@ -2574,6 +2699,7 @@ jobs:
                       scan()
                       saveStat()
                       if (overlay != null && now - lastOfferAt > 3000) removeOverlay()
+                      if (cashView != null && System.currentTimeMillis() - cashSeenAt > 2500) removeCash()
                       handler.postDelayed(this, 150)
                   }
               }
@@ -2586,11 +2712,13 @@ jobs:
 
               override fun onInterrupt() {
                   removeOverlay()
+                  removeCash()
               }
 
               override fun onDestroy() {
                   handler.removeCallbacksAndMessages(null)
                   removeOverlay()
+                  removeCash()
                   super.onDestroy()
               }
 
@@ -2636,6 +2764,7 @@ jobs:
 
                   if (driverWindow) {
                       val text = lines.joinToString("\n")
+                      detectCash(text)
                       val ok = handleText(text, false)
                       if (now - lastDiagTree > 1500 && text.isNotBlank()) {
                           lastDiagTree = now
@@ -2655,6 +2784,105 @@ jobs:
                   }
 
                   if (driverWindow || now - lastAppAt < 25000) ocr()
+              }
+
+              // ---------- cash din ecranele de câștiguri Bolt / Uber ----------
+
+              private fun parseRo(x: String): Double? {
+                  val c = x.replace(" ", "").replace(".", "").replace('−', '-').replace(',', '.')
+                  return c.toDoubleOrNull()
+              }
+
+              private fun weekFromText(flat: String): Long {
+                  var d: Int? = null
+                  val m1 = rangeRe.find(flat)
+                  if (m1 != null) d = m1.groupValues[1].toIntOrNull()
+                  if (d == null) {
+                      val m2 = monLabelRe.find(flat)
+                      if (m2 != null) d = m2.groupValues[1].toIntOrNull()
+                  }
+                  if (d != null) {
+                      val w = Store.mondayWithDay(d)
+                      if (w != null) return w
+                  }
+                  return Store.startOfWeekMs(System.currentTimeMillis())
+              }
+
+              private fun detectCash(text: String) {
+                  if (!text.contains("umerar", true)) return
+                  val flat = text.replace('\n', ' ')
+                  var plat = ""
+                  var amt: Double? = null
+                  val mb = boltCashRe.find(flat)
+                  val mu = uberCashRe.find(flat)
+                  if (mb != null) {
+                      plat = "Bolt"
+                      amt = parseRo(mb.groupValues[1])
+                  } else if (mu != null) {
+                      plat = "Uber"
+                      amt = parseRo(mu.groupValues[1])
+                  }
+                  if (plat.isEmpty() || amt == null) return
+                  val a = Math.abs(amt)
+                  val ws = weekFromText(flat)
+                  val key = plat + "|" + a + "|" + ws
+                  cashSeenAt = System.currentTimeMillis()
+                  if (key == cashSavedKey) return
+                  if (cashView != null && key == cashKey) return
+                  showCash(plat, a, ws, key)
+              }
+
+              private fun showCash(plat: String, amount: Double, ws: Long, key: String) {
+                  val manager = wm ?: return
+                  removeCash()
+                  val ro = Locale("ro", "RO")
+                  val tv = TextView(this)
+                  tv.text = "＋ Adaugă cash în FCM APP\n" + plat + ": " + String.format(ro, "%.2f", amount) + " lei  •  săpt. " +
+                      java.text.SimpleDateFormat("dd.MM", ro).format(java.util.Date(ws))
+                  tv.setTextColor(Color.parseColor("#121A00"))
+                  tv.textSize = 15f
+                  tv.setTypeface(Typeface.DEFAULT_BOLD)
+                  tv.gravity = Gravity.CENTER
+                  tv.setPadding(dp(20), dp(12), dp(20), dp(12))
+                  val bg = GradientDrawable()
+                  bg.setColor(Color.parseColor("#F2C6FF3D"))
+                  bg.cornerRadius = dp(20).toFloat()
+                  tv.background = bg
+                  tv.setOnClickListener {
+                      Store.wkSet(this, if (plat == "Bolt") "cashb" else "cashu", ws, String.format(ro, "%.2f", amount))
+                      cashSavedKey = key
+                      tv.text = "✓ Salvat în FCM APP"
+                      handler.postDelayed({ removeCash() }, 1200)
+                  }
+                  val lp = WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                      PixelFormat.TRANSLUCENT
+                  )
+                  lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                  lp.y = (resources.displayMetrics.heightPixels * 0.68).toInt()
+                  try {
+                      manager.addView(tv, lp)
+                      cashView = tv
+                      cashKey = key
+                  } catch (e: Exception) {
+                      Log.e(tag, "cash: $e")
+                      lastErr = "cash: " + e.toString().take(50)
+                  }
+              }
+
+              private fun removeCash() {
+                  val v = cashView
+                  cashView = null
+                  cashKey = ""
+                  if (v != null) {
+                      try {
+                          wm?.removeView(v)
+                      } catch (e: Exception) {
+                      }
+                  }
               }
 
               private fun saveDiag(key: String, text: String, ok: Boolean) {
@@ -2823,7 +3051,7 @@ jobs:
 
               // 256×256 px în jurul destinației, cu pin
               private fun buildTile(lat: Double, lon: Double): Bitmap? {
-                  val z = 15
+                  val z = 14
                   val n = Math.pow(2.0, z.toDouble())
                   val px = (lon + 180.0) / 360.0 * n * 256.0
                   val latRad = Math.toRadians(lat)
@@ -2893,6 +3121,7 @@ jobs:
                               recognizer.process(InputImage.fromBitmap(crop, 0))
                                   .addOnSuccessListener { t ->
                                       nOcrOk++
+                                      detectCash(t.text)
                                       val ok = handleText(t.text, false)
                                       if (SystemClock.uptimeMillis() - lastDiagOcr > 1500) {
                                           lastDiagOcr = SystemClock.uptimeMillis()
@@ -2984,7 +3213,7 @@ jobs:
                       val mv = ImageView(this)
                       mv.scaleType = ImageView.ScaleType.FIT_XY
                       mv.visibility = View.GONE
-                      val mp = LinearLayout.LayoutParams(dp(96), dp(96))
+                      val mp = LinearLayout.LayoutParams(dp(110), dp(110))
                       mp.setMargins(0, 0, dp(12), 0)
                       box.addView(mv, mp)
                       val colv = LinearLayout(this)
