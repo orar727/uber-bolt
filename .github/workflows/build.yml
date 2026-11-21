@@ -58,8 +58,8 @@ jobs:
                   applicationId = "ro.calculatorcursa"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 21
-                  versionName = "3.4"
+                  versionCode = 22
+                  versionName = "3.5"
               }
 
               // cheie de semnare fixă: actualizările se instalează peste aplicația existentă, fără ștergere
@@ -389,7 +389,7 @@ jobs:
               fun wkGet(ctx: Context, key: String, weekStart: Long): String? = sp(ctx).getString("wk_" + key + "_" + weekStart, null)
 
               fun wkSet(ctx: Context, key: String, weekStart: Long, v: String) {
-                  sp(ctx).edit().putString("wk_" + key + "_" + weekStart, v).apply()
+                  sp(ctx).edit().putString("wk_" + key + "_" + weekStart, v).commit()
               }
 
               // ---------- copie de siguranță ----------
@@ -1264,7 +1264,7 @@ jobs:
               override fun onResume() {
                   super.onResume()
                   updateStatus()
-                  if (tab == 0) show(0)
+                  show(tab)
               }
 
               override fun onPause() {
@@ -2451,7 +2451,7 @@ jobs:
                           Toast.makeText(this, "Nu pot deschide selectorul de fișiere", Toast.LENGTH_LONG).show()
                       }
                   })
-                  val ver = Ui.text(this, "FCM APP versiunea 3.4", 11f, Ui.MUTED)
+                  val ver = Ui.text(this, "FCM APP versiunea 3.5", 11f, Ui.MUTED)
                   ver.setPadding(0, dp(10), 0, 0)
                   bk.addView(ver)
                   col.addView(bk)
