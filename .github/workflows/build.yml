@@ -58,8 +58,8 @@ jobs:
                   applicationId = "ro.calculatorcursa"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 22
-                  versionName = "3.5"
+                  versionCode = 23
+                  versionName = "3.6"
               }
 
               // cheie de semnare fixă: actualizările se instalează peste aplicația existentă, fără ștergere
@@ -525,6 +525,14 @@ jobs:
                   if (!isPaused(ctx)) sp(ctx).edit().putLong("act_pause_at", System.currentTimeMillis()).apply()
               }
 
+              // pauză automată: începe retroactiv, din momentul ultimei mișcări
+              fun autoPauseAt(ctx: Context, at: Long) {
+                  if (!isPaused(ctx)) {
+                      val s = activeStart(ctx)
+                      sp(ctx).edit().putLong("act_pause_at", if (at > s) at else System.currentTimeMillis()).apply()
+                  }
+              }
+
               fun resumeShift(ctx: Context) {
                   val a = sp(ctx).getLong("act_pause_at", 0L)
                   if (a != 0L) {
@@ -848,14 +856,41 @@ jobs:
               private var wake: PowerManager.WakeLock? = null
               private val handler = Handler(Looper.getMainLooper())
               private var lastFixAt = 0L
+              private var lastMoveAt = 0L
+              private val idleLimitMs = 30L * 60L * 1000L
 
               // dacă GPS-ul nu mai trimite poziții, repornește cererea
               private val watchdog = object : Runnable {
                   override fun run() {
                       if (Store.activeStart(this@ShiftService) == 0L || Store.isPaused(this@ShiftService)) return
+                      if (System.currentTimeMillis() - lastMoveAt >= idleLimitMs) {
+                          autoPause()
+                          return
+                      }
                       if (SystemClock.elapsedRealtime() - lastFixAt > 20000) requestGps()
                       handler.postDelayed(this, 15000)
                   }
+              }
+
+              // 30 de minute fără mișcare: tura se pune pe pauză, cu începutul de la ultima mișcare
+              private fun autoPause() {
+                  Store.autoPauseAt(this, lastMoveAt)
+                  try {
+                      val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+                      nm.createNotificationChannel(NotificationChannel("pauza", "Pauză automată", NotificationManager.IMPORTANCE_DEFAULT))
+                      val pi = PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+                      val n = Notification.Builder(this, "pauza")
+                          .setContentTitle("Tură pusă pe pauză")
+                          .setContentText("Nicio mișcare de 30 de minute. Deschide aplicația și apasă Reia tura.")
+                          .setSmallIcon(android.R.drawable.ic_media_pause)
+                          .setContentIntent(pi)
+                          .setAutoCancel(true)
+                          .build()
+                      nm.notify(42, n)
+                  } catch (e: Exception) {
+                      Log.e(tag, "pauza: $e")
+                  }
+                  stopSelf()
               }
 
               private fun requestGps() {
@@ -882,6 +917,7 @@ jobs:
                   km = Store.activeKm(this)
                   last = null
                   lastFixAt = SystemClock.elapsedRealtime()
+                  lastMoveAt = System.currentTimeMillis()
                   try {
                       if (wake == null) {
                           val pm = getSystemService(POWER_SERVICE) as PowerManager
@@ -949,6 +985,7 @@ jobs:
                   }
 
                   km += d / 1000.0
+                  lastMoveAt = System.currentTimeMillis()
                   last = loc
                   Store.setActiveKm(this, km)
                   try {
@@ -1660,11 +1697,17 @@ jobs:
                   val incS = DoubleArray(4)
                   val gplS = DoubleArray(4)
                   val tipS = DoubleArray(4)
+                  val hrsS = DoubleArray(4)
+                  val daySets = Array(4) { HashSet<Long>() }
                   for (sh in shifts) {
                       for (k in 0 until 4) {
                           if (sh.start >= starts[k] && sh.start < ends[k]) {
                               kmS[k] += sh.km
                               incS[k] += sh.bolt + sh.uber
+                              if (sh.bolt + sh.uber != 0.0) {
+                                  hrsS[k] += (sh.end - sh.start - sh.pausedMs) / 3600000.0
+                                  daySets[k].add(startOfDay(sh.start))
+                              }
                           }
                       }
                   }
@@ -1708,16 +1751,24 @@ jobs:
                   sum.addView(Ui.text(this, (if (pr >= 0.0) "+" else "") + Ui.num(pr, 0) + " lei", 46f, if (pr >= 0.0) Ui.GOOD else Ui.BAD, true))
                   sum.addView(tilePair(Ui.tile(this, "KILOMETRI", Ui.num(kmS[sp], 1), Ui.TEXT), Ui.tile(this, "ÎNCASAT", Ui.num(incS[sp], 0) + " lei", Ui.TEXT)))
                   sum.addView(tilePair(Ui.tile(this, "TIPS", Ui.num(tipS[sp], 0) + " lei", Ui.GOOD), Ui.tile(this, "GPL", Ui.num(gplS[sp], 0) + " lei", Ui.BAD)))
+                  val perH = if (hrsS[sp] > 0.05) incS[sp] / hrsS[sp] else 0.0
+                  val nDays = daySets[sp].size
+                  val perDay = if (nDays > 0) incS[sp] / nDays else 0.0
+                  sum.addView(tilePair(Ui.tile(this, "LEI / ORĂ", Ui.num(perH, 1), Ui.ACCENT), Ui.tile(this, "ORE LUCRATE", Ui.num(hrsS[sp], 1) + " h", Ui.TEXT)))
+                  sum.addView(tilePair(Ui.tile(this, "MEDIE / ZI", Ui.num(perDay, 0) + " lei", Ui.TEXT), Ui.tile(this, "ZILE LUCRATE", nDays.toString(), Ui.TEXT)))
                   val cw = if (sp == 3) weekStartFor(-1) else weekStartFor(0)
                   val cwNext = if (sp == 3) weekStartFor(0) else weekStartFor(1)
                   val dayVals = DoubleArray(7)
+                  val dayInc = DoubleArray(7)
+                  val dayHrs = DoubleArray(7)
                   for (sh in shifts) {
-                      if (sh.start >= cw && sh.start < cwNext) dayVals[dayIndex(sh.start)] += sh.bolt + sh.uber
+                      if (sh.start >= cw && sh.start < cwNext && sh.bolt + sh.uber != 0.0) {
+                          dayInc[dayIndex(sh.start)] += sh.bolt + sh.uber
+                          dayHrs[dayIndex(sh.start)] += (sh.end - sh.start - sh.pausedMs) / 3600000.0
+                      }
                   }
-                  for (tp in Store.tips(this)) {
-                      if (tp.date >= cw && tp.date < cwNext) dayVals[dayIndex(tp.date)] += tp.tip
-                  }
-                  val cap = Ui.text(this, "ÎNCASAT + TIPS PE ZILE • " + (if (sp == 3) "SĂPT. TRECUTĂ" else "SĂPT. ACEASTA"), 11f, Ui.MUTED, true)
+                  for (i in 0 until 7) dayVals[i] = if (dayHrs[i] > 0.05) dayInc[i] / dayHrs[i] else 0.0
+                  val cap = Ui.text(this, "LEI / ORĂ PE ZILE • " + (if (sp == 3) "SĂPT. TRECUTĂ" else "SĂPT. ACEASTA"), 11f, Ui.MUTED, true)
                   cap.setPadding(0, dp(16), 0, dp(4))
                   sum.addView(cap)
                   val chart = BarChart(this)
@@ -1725,7 +1776,7 @@ jobs:
                   chart.labels = arrayOf("L", "Ma", "Mi", "J", "V", "S", "D")
                   chart.barColor = Ui.ACCENT
                   sum.addView(chart, Ui.lp(this, 0))
-                  val foot = Ui.text(this, "Încasat = diferența de sold (final − început). Profit = încasat + tips − GPL din bonuri. O tură se numără în ziua în care a început.", 11f, Ui.MUTED)
+                  val foot = Ui.text(this, "Lei/oră = încasat ÷ ore lucrate (fără pauze, GPL și tips). Încasat = diferența de sold (final − început). Profit = încasat + tips − GPL din bonuri. O tură se numără în ziua în care a început.", 11f, Ui.MUTED)
                   foot.setPadding(0, dp(8), 0, 0)
                   sum.addView(foot)
                   col.addView(sum)
@@ -1747,6 +1798,8 @@ jobs:
                       if (inc != 0.0) {
                           sub += "  •  încasat " + Ui.num(inc, 2) + " lei"
                           if (s.km > 0.5) sub += "  •  " + Ui.num(inc / s.km, 2) + " lei/km"
+                          val wh = (s.end - s.start - s.pausedMs) / 3600000.0
+                          if (wh > 0.05) sub += "  •  " + Ui.num(inc / wh, 1) + " lei/oră"
                       } else {
                           sub += "  •  atinge pentru a adăuga încasările"
                       }
@@ -1975,7 +2028,13 @@ jobs:
                               Ui.num(t / dist, 2) + " lei/km (pe " + Ui.num(dist, 0) + " km)"
                       }
                   }
-                  val infoView = Ui.text(this, info, 13f, Ui.MUTED)
+                  var kmP = 0.0
+                  for (sh in Store.shifts(this)) {
+                      if (sh.start >= gStarts[gp] && sh.start < gEnds[gp]) kmP += sh.km
+                  }
+                  val per = if (kmP > 1.0 && gLit[gp] > 0.0) "În perioada aleasă: " + Ui.num(gSpent[gp] / kmP, 2) + " lei/km  •  " +
+                      Ui.num(gLit[gp] / kmP * 100.0, 1) + " l/100 km (bonuri ÷ km din ture, aproximativ)\n" else ""
+                  val infoView = Ui.text(this, per + info, 13f, Ui.MUTED)
                   infoView.setPadding(0, dp(10), 0, 0)
                   sum.addView(infoView)
                   col.addView(sum)
@@ -2451,7 +2510,7 @@ jobs:
                           Toast.makeText(this, "Nu pot deschide selectorul de fișiere", Toast.LENGTH_LONG).show()
                       }
                   })
-                  val ver = Ui.text(this, "FCM APP versiunea 3.5", 11f, Ui.MUTED)
+                  val ver = Ui.text(this, "FCM APP versiunea 3.6", 11f, Ui.MUTED)
                   ver.setPadding(0, dp(10), 0, 0)
                   bk.addView(ver)
                   col.addView(bk)
