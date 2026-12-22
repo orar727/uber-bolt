@@ -12,7 +12,7 @@ jobs:
 
       - name: Scrie proiectul
         run: |
-          mkdir -p app app/src/main app/src/main/java/ro/calculatorcursa app/src/main/res/mipmap-xxxhdpi app/src/main/res/values app/src/main/res/xml
+          mkdir -p app app/src/main app/src/main/java/ro/calculatorcursa app/src/main/res/mipmap-xxxhdpi app/src/main/res/values app/src/main/res/xml app/src/main/res/layout app/src/main/res/drawable
           rm -f Calc.kt MainActivity.kt Parser.kt RideAccessibilityService.kt AndroidManifest.xml accessibility_config.xml strings.xml
           cat > settings.gradle.kts <<'EOF'
           pluginManagement {
@@ -58,8 +58,8 @@ jobs:
                   applicationId = "ro.calculatorcursa"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 23
-                  versionName = "3.6"
+                  versionCode = 24
+                  versionName = "3.7"
               }
 
               // cheie de semnare fixă: actualizările se instalează peste aplicația existentă, fără ștergere
@@ -129,6 +129,17 @@ jobs:
                           android:resource="@xml/file_paths" />
                   </provider>
 
+                  <receiver
+                      android:name=".StatWidget"
+                      android:exported="false">
+                      <intent-filter>
+                          <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.appwidget.provider"
+                          android:resource="@xml/stat_widget_info" />
+                  </receiver>
+
                   <service
                       android:name=".ShiftService"
                       android:exported="false"
@@ -173,6 +184,137 @@ jobs:
               <string name="app_name">FCM APP</string>
               <string name="service_desc">Citește oferta de cursă din aplicațiile Bolt Driver și Uber Driver și afișează deasupra ei profitul net. Nu trimite date nicăieri.</string>
           </resources>
+          EOF
+          cat > app/src/main/java/ro/calculatorcursa/StatWidget.kt <<'EOF'
+          package ro.calculatorcursa
+
+          import android.app.PendingIntent
+          import android.appwidget.AppWidgetManager
+          import android.appwidget.AppWidgetProvider
+          import android.content.ComponentName
+          import android.content.Context
+          import android.content.Intent
+          import android.widget.RemoteViews
+          import java.util.Calendar
+          import java.util.Locale
+
+          // Widget pentru ecranul principal: încasat azi, lei/oră, km
+          class StatWidget : AppWidgetProvider() {
+
+              override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+                  for (id in ids) manager.updateAppWidget(id, build(context))
+              }
+
+              companion object {
+                  fun refresh(ctx: Context) {
+                      try {
+                          val m = AppWidgetManager.getInstance(ctx)
+                          val ids = m.getAppWidgetIds(ComponentName(ctx, StatWidget::class.java))
+                          if (ids.isEmpty()) return
+                          val rv = build(ctx)
+                          for (id in ids) m.updateAppWidget(id, rv)
+                      } catch (e: Exception) {
+                      }
+                  }
+
+                  private fun build(ctx: Context): RemoteViews {
+                      val ro = Locale("ro", "RO")
+                      val c = Calendar.getInstance()
+                      c.set(Calendar.HOUR_OF_DAY, 0)
+                      c.set(Calendar.MINUTE, 0)
+                      c.set(Calendar.SECOND, 0)
+                      c.set(Calendar.MILLISECOND, 0)
+                      val day = c.timeInMillis
+                      var inc = 0.0
+                      var km = 0.0
+                      var hrs = 0.0
+                      for (s in Store.shifts(ctx)) {
+                          if (s.start >= day) {
+                              km += s.km
+                              val i = s.bolt + s.uber
+                              if (i != 0.0) {
+                                  inc += i
+                                  hrs += (s.end - s.start - s.pausedMs) / 3600000.0
+                              }
+                          }
+                      }
+                      var status = "Nicio tură activă"
+                      if (Store.activeStart(ctx) != 0L) {
+                          val ak = Store.activeKm(ctx)
+                          if (Store.activeStart(ctx) >= day) km += ak
+                          status = (if (Store.isPaused(ctx)) "⏸ Tură pe pauză • " else "● Tură în curs • ") + String.format(ro, "%.1f km", ak)
+                      }
+                      val perH = if (hrs > 0.05) inc / hrs else 0.0
+                      val rv = RemoteViews(ctx.packageName, R.layout.widget_stat)
+                      rv.setTextViewText(R.id.w_big, String.format(ro, "%.0f lei", inc))
+                      rv.setTextViewText(R.id.w_sub, String.format(ro, "%.1f lei/oră  •  %.1f km azi", perH, km))
+                      rv.setTextViewText(R.id.w_status, status)
+                      val pi = PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+                      rv.setOnClickPendingIntent(R.id.w_root, pi)
+                      return rv
+                  }
+              }
+          }
+          EOF
+          cat > app/src/main/res/xml/stat_widget_info.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:initialLayout="@layout/widget_stat"
+              android:minWidth="180dp"
+              android:minHeight="90dp"
+              android:resizeMode="horizontal|vertical"
+              android:updatePeriodMillis="1800000"
+              android:widgetCategory="home_screen" />
+          EOF
+          cat > app/src/main/res/layout/widget_stat.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:id="@+id/w_root"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="@drawable/widget_bg"
+              android:gravity="center_vertical"
+              android:orientation="vertical"
+              android:padding="14dp">
+
+              <TextView
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:text="FCM APP • AZI"
+                  android:textColor="#8A93A3"
+                  android:textSize="11sp" />
+
+              <TextView
+                  android:id="@+id/w_big"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:text="0 lei"
+                  android:textColor="#C6FF3D"
+                  android:textSize="30sp"
+                  android:textStyle="bold" />
+
+              <TextView
+                  android:id="@+id/w_sub"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:textColor="#F4F6FA"
+                  android:textSize="14sp" />
+
+              <TextView
+                  android:id="@+id/w_status"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:textColor="#8A93A3"
+                  android:textSize="12sp" />
+          </LinearLayout>
+          EOF
+          cat > app/src/main/res/drawable/widget_bg.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="#161A22" />
+              <corners android:radius="22dp" />
+              <stroke android:width="1dp" android:color="#2A303C" />
+          </shape>
           EOF
           cat > app/src/main/java/ro/calculatorcursa/Calc.kt <<'EOF'
           package ro.calculatorcursa
@@ -1333,6 +1475,7 @@ jobs:
               }
 
               private fun show(i: Int) {
+                  StatWidget.refresh(this)
                   tab = i
                   stopLive()
                   content.removeAllViews()
@@ -2469,6 +2612,21 @@ jobs:
                   })
                   col.addView(c)
 
+                  val zc = Ui.card(this)
+                  zc.addView(Ui.text(this, "ZONE DE EVITAT", 12f, Ui.MUTED, true))
+                  val zi = Ui.text(this, "Scrie cartiere sau străzi, separate prin virgulă (ex: Ferentari, Giulești, Rahova). Dacă destinația unei oferte conține unul dintre nume, oferta se colorează în roșu cu avertisment.", 13f, Ui.MUTED)
+                  zi.setPadding(0, dp(6), 0, dp(6))
+                  zc.addView(zi)
+                  val zIn = Ui.input(this, "Zone de evitat", false)
+                  zIn.setSingleLine(false)
+                  zIn.setText(getSharedPreferences("cfg2", MODE_PRIVATE).getString("avoid", "") ?: "")
+                  zc.addView(zIn, Ui.lp(this, 0))
+                  zc.addView(Ui.button(this, "Salvează zonele", true) {
+                      Prefs.save(this, "avoid", zIn.text.toString())
+                      Toast.makeText(this, "Salvat", Toast.LENGTH_SHORT).show()
+                  })
+                  col.addView(zc)
+
                   val acc = Ui.card(this)
                   acc.addView(Ui.text(this, "CITIREA OFERTELOR", 12f, Ui.MUTED, true))
                   val info = Ui.text(
@@ -2510,7 +2668,7 @@ jobs:
                           Toast.makeText(this, "Nu pot deschide selectorul de fișiere", Toast.LENGTH_LONG).show()
                       }
                   })
-                  val ver = Ui.text(this, "FCM APP versiunea 3.6", 11f, Ui.MUTED)
+                  val ver = Ui.text(this, "FCM APP versiunea 3.7", 11f, Ui.MUTED)
                   ver.setPadding(0, dp(10), 0, 0)
                   bk.addView(ver)
                   col.addView(bk)
@@ -2545,7 +2703,10 @@ jobs:
               // true când citirea a trecut o verificare încrucișată (Uber: "Est. x RON/km" = suma ÷ km total)
               val verified: Boolean = true,
               // adresa destinației (rândul de după a doua distanță), dacă s-a putut citi
-              val dest: String? = null
+              val dest: String? = null,
+              // plata în numerar (cash) și nota șoferului/clientului (stele), dacă se văd pe ofertă
+              val cash: Boolean = false,
+              val rating: Double? = null
           )
 
           object Parser {
@@ -2561,6 +2722,35 @@ jobs:
               // "La 5 min. (2.5 km)", "Cursă: 10 min. (5.5 km)", "Cursă: 1 h 5 min. (45.2 km)"; primul = ridicare, al doilea = cursă
               private val uberLeg = Regex("""(?:(\d+)\s*h\s*)?(\d+)\s*min\.?\s*\(\s*(\d+(?:[.,]\d+)?)\s*km\s*\)""", RegexOption.IGNORE_CASE)
               private val uberEst = Regex("""Est\.?\s*(\d+(?:[.,]\d+)?)\s*R[O0]N\s*/\s*km""", RegexOption.IGNORE_CASE)
+
+              // "Plata în numerar" (Uber), "Numerar" (Bolt); OCR poate rata diacriticele
+              private val cashRe = Regex("""numerar""", RegexOption.IGNORE_CASE)
+              private val starRe = Regex("""([1-5][.,]\d{1,2})\s*[★⭐*]|[★⭐]\s*([1-5][.,]\d{1,2})""")
+              // Bolt: "Luis • 3.8 ★" – sau numărul rămas la sfârșitul rândului după punct; Uber: rândul "4,43" singur
+              private val dotRatingRe = Regex("""[•·]\s*([1-5][.,]\d{1,2})\s*$""", RegexOption.MULTILINE)
+              private val loneRatingRe = Regex("""^\s*([1-5][.,]\d{1,2})\s*$""", RegexOption.MULTILINE)
+
+              private fun readCash(text: String): Boolean = cashRe.containsMatchIn(text)
+
+              private fun readRating(text: String): Double? {
+                  val a = starRe.find(text)
+                  if (a != null) {
+                      val g = if (a.groupValues[1].isNotEmpty()) a.groupValues[1] else a.groupValues[2]
+                      val v = num(g)
+                      if (v != null && v >= 1.0 && v <= 5.0) return v
+                  }
+                  val b = dotRatingRe.find(text)
+                  if (b != null) {
+                      val v = num(b.groupValues[1])
+                      if (v != null && v >= 1.0 && v <= 5.0) return v
+                  }
+                  val c = loneRatingRe.find(text)
+                  if (c != null) {
+                      val v = num(c.groupValues[1])
+                      if (v != null && v >= 1.0 && v <= 5.0) return v
+                  }
+                  return null
+              }
 
               private val badWord = Regex("""accept|refuz|potrivire|curs[ăa]|lung[ăa]|distan|\bron\b|\blei\b|\bkm\b|\bmin\b|c[âa][șs]tig|exclusiv|\buber|\bbolt|\d+\s*%""", RegexOption.IGNORE_CASE)
 
@@ -2636,7 +2826,7 @@ jobs:
                   val pKm = num(legs[0].groupValues[2]) ?: return null
                   val tMin = num(legs[1].groupValues[1]) ?: return null
                   val tKm = num(legs[1].groupValues[2]) ?: return null
-                  return Offer("Bolt", fare, pMin, pKm, tMin, tKm, true, addrAfter(text, legs[1].range.last + 1))
+                  return Offer("Bolt", fare, pMin, pKm, tMin, tKm, true, addrAfter(text, legs[1].range.last + 1), readCash(text), readRating(text))
               }
 
               private fun legMinutes(m: MatchResult): Double? {
@@ -2657,7 +2847,7 @@ jobs:
                   if (total <= 0.0) return null
                   val est = uberEst.find(text)?.groupValues?.get(1)?.let { num(it) }
                   val verified = est != null && Math.abs(fare / total - est) <= 0.05
-                  return Offer("Uber", fare, pMin, pKm, tMin, tKm, verified, addrAfter(text, legs[1].range.last + 1))
+                  return Offer("Uber", fare, pMin, pKm, tMin, tKm, verified, addrAfter(text, legs[1].range.last + 1), readCash(text), readRating(text))
               }
           }
           EOF
@@ -2700,6 +2890,7 @@ jobs:
           import com.google.mlkit.vision.text.TextRecognition
           import com.google.mlkit.vision.text.latin.TextRecognizerOptions
           import java.util.Locale
+          import java.text.Normalizer
 
           class GeoInfo(val zone: String, val rel: String, val tile: Bitmap?)
 
@@ -2742,6 +2933,11 @@ jobs:
               private val rangeRe = Regex("""(?<!\d)(\d{1,2})\s*[–\-—]\s*\d{1,2}\s+[A-Za-zăâîșțĂÂÎȘȚ]{3,5}\.?""")
               private val monLabelRe = Regex("""(?<!\d)(\d{1,2})\s+L(?![A-Za-z])""")
               private var zoneView: TextView? = null
+              private var badgeRow: LinearLayout? = null
+              private var cashPill: TextView? = null
+              private var ratePill: TextView? = null
+              private var avoidView: TextView? = null
+              private var overlayColor = 0
               private var mapView: ImageView? = null
               private var geoNorm = ""
               private val geoCache = HashMap<String, GeoInfo?>()
@@ -2995,6 +3191,36 @@ jobs:
 
               private fun normAddr(s: String): String = s.lowercase().filter { it.isLetterOrDigit() }
 
+              // fără diacritice, litere mici, doar litere și cifre
+              private fun plain(s: String): String {
+                  val d = Normalizer.normalize(s, Normalizer.Form.NFD)
+                  return d.lowercase().filter { it in 'a'..'z' || it in '0'..'9' }
+              }
+
+              // zone de evitat: listă separată prin virgulă, setată în aplicație
+              private fun checkAvoid(text: String) {
+                  val av = avoidView ?: return
+                  val raw = try {
+                      getSharedPreferences("cfg2", MODE_PRIVATE).getString("avoid", "") ?: ""
+                  } catch (e: Exception) {
+                      ""
+                  }
+                  if (raw.isBlank()) return
+                  val hay = plain(text)
+                  for (item in raw.split(',', ';', '\n')) {
+                      val k = plain(item)
+                      if (k.length >= 3 && hay.contains(k)) {
+                          av.text = "⚠ ZONĂ DE EVITAT: " + item.trim()
+                          av.visibility = View.VISIBLE
+                          val bgd = GradientDrawable()
+                          bgd.setColor(Color.parseColor("#F0C62832"))
+                          bgd.cornerRadius = dp(10).toFloat()
+                          overlay?.background = bgd
+                          return
+                      }
+                  }
+              }
+
               private fun maybeGeo(dest: String?) {
                   if (dest == null || overlay == null) return
                   val norm = normAddr(dest)
@@ -3002,6 +3228,7 @@ jobs:
                   geoNorm = norm
                   zoneView?.text = "→ " + dest
                   zoneView?.visibility = View.VISIBLE
+                  checkAvoid(dest)
                   val cached = geoCache[norm]
                   if (cached != null) {
                       applyGeo(dest, cached)
@@ -3024,6 +3251,7 @@ jobs:
                   }
                   val z = if (info.zone.isNotEmpty()) info.zone else dest
                   zoneView?.text = "→ " + z + info.rel
+                  checkAvoid(dest + " " + z)
                   val t = info.tile
                   if (t != null) {
                       mapView?.setImageBitmap(t)
@@ -3278,6 +3506,31 @@ jobs:
                       val colv = LinearLayout(this)
                       colv.orientation = LinearLayout.VERTICAL
 
+                      val br = LinearLayout(this)
+                      br.orientation = LinearLayout.HORIZONTAL
+                      br.visibility = View.GONE
+                      val cp = TextView(this)
+                      cp.textSize = 21f
+                      cp.setTypeface(Typeface.DEFAULT_BOLD)
+                      cp.setPadding(dp(12), dp(4), dp(12), dp(4))
+                      cp.visibility = View.GONE
+                      val rp = TextView(this)
+                      rp.textSize = 21f
+                      rp.setTypeface(Typeface.DEFAULT_BOLD)
+                      rp.setPadding(dp(12), dp(4), dp(12), dp(4))
+                      rp.visibility = View.GONE
+                      val pl = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                      pl.setMargins(0, 0, dp(8), dp(6))
+                      br.addView(cp, pl)
+                      br.addView(rp, pl)
+                      colv.addView(br)
+
+                      val av = TextView(this)
+                      av.setTextColor(Color.WHITE)
+                      av.textSize = 17f
+                      av.setTypeface(Typeface.DEFAULT_BOLD)
+                      av.visibility = View.GONE
+
                       val t = TextView(this)
                       t.setTextColor(Color.WHITE)
                       t.textSize = 22f
@@ -3291,6 +3544,7 @@ jobs:
                       zv.setTextColor(Color.WHITE)
                       zv.textSize = 14f
                       zv.visibility = View.GONE
+                      colv.addView(av)
                       colv.addView(t)
                       colv.addView(d)
                       colv.addView(zv)
@@ -3315,6 +3569,10 @@ jobs:
                           detail = d
                           zoneView = zv
                           mapView = mv
+                          badgeRow = br
+                          cashPill = cp
+                          ratePill = rp
+                          avoidView = av
                       } catch (e: Exception) {
                           Log.e(tag, "overlay: $e")
                           return
@@ -3325,8 +3583,42 @@ jobs:
                   bg.setColor(color)
                   bg.cornerRadius = dp(10).toFloat()
                   overlay?.background = bg
+                  // insigne mari: numerar și stele
+                  val cpv = cashPill
+                  val rpv = ratePill
+                  val brv = badgeRow
+                  if (cpv != null && rpv != null && brv != null) {
+                      if (o.cash) {
+                          cpv.text = "💵 NUMERAR"
+                          cpv.setTextColor(Color.parseColor("#1A1400"))
+                          cpv.background = pillBg("#FFE066")
+                          cpv.visibility = View.VISIBLE
+                      } else {
+                          cpv.visibility = View.GONE
+                      }
+                      val rt = o.rating
+                      if (rt != null) {
+                          rpv.text = "★ " + String.format(Locale("ro", "RO"), "%.2f", rt)
+                          val good = rt >= 4.7
+                          val mid = rt >= 4.4
+                          rpv.setTextColor(if (good || !mid) Color.WHITE else Color.parseColor("#1A1400"))
+                          rpv.background = pillBg(if (good) "#12805C" else if (mid) "#FFB020" else "#8E1220")
+                          rpv.visibility = View.VISIBLE
+                      } else {
+                          rpv.visibility = View.GONE
+                      }
+                      brv.visibility = if (o.cash || rt != null) View.VISIBLE else View.GONE
+                  }
+                  avoidView?.visibility = View.GONE
                   title?.text = "$word   profit ${fmt(r.net)}"
                   detail?.text = "${fmt(r.perKm)} /km  •  ${fmt(r.perHour)} /oră  •  combustibil ${fmt(r.fuel)}"
+              }
+
+              private fun pillBg(hex: String): GradientDrawable {
+                  val g = GradientDrawable()
+                  g.setColor(Color.parseColor(hex))
+                  g.cornerRadius = dp(16).toFloat()
+                  return g
               }
 
               private fun removeOverlay() {
@@ -3340,6 +3632,10 @@ jobs:
                   detail = null
                   zoneView = null
                   mapView = null
+                  badgeRow = null
+                  cashPill = null
+                  ratePill = null
+                  avoidView = null
                   geoNorm = ""
                   lastKey = ""
               }
