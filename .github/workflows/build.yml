@@ -58,8 +58,8 @@ jobs:
                   applicationId = "ro.calculatorcursa"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 24
-                  versionName = "3.7"
+                  versionCode = 25
+                  versionName = "3.8"
               }
 
               // cheie de semnare fixă: actualizările se instalează peste aplicația existentă, fără ștergere
@@ -330,7 +330,9 @@ jobs:
                   Triple("comBolt", "Comision Bolt scăzut în plus (%)", "0"),
                   Triple("comUber", "Comision Uber scăzut în plus (%)", "0"),
                   Triple("minKm", "Prag lei/km (încasare ÷ km total)", "2.5"),
-                  Triple("minH", "Prag lei/oră (0 = ignorat)", "0")
+                  Triple("minH", "Prag lei/oră (0 = ignorat)", "0"),
+                  Triple("minRate", "Avertizare dacă rating-ul e sub (0 = fără)", "4.5"),
+                  Triple("cashWarn", "Avertizare la plată în numerar (1 = da, 0 = nu)", "1")
               )
 
               fun raw(ctx: Context, key: String): String {
@@ -2668,7 +2670,7 @@ jobs:
                           Toast.makeText(this, "Nu pot deschide selectorul de fișiere", Toast.LENGTH_LONG).show()
                       }
                   })
-                  val ver = Ui.text(this, "FCM APP versiunea 3.7", 11f, Ui.MUTED)
+                  val ver = Ui.text(this, "FCM APP versiunea 3.8", 11f, Ui.MUTED)
                   ver.setPadding(0, dp(10), 0, 0)
                   bk.addView(ver)
                   col.addView(bk)
@@ -2732,7 +2734,32 @@ jobs:
 
               private fun readCash(text: String): Boolean = cashRe.containsMatchIn(text)
 
+              private val wordRatingRe = Regex("""(?:rating|evaluare|nota|stele)\D{0,14}([1-5][.,]\d{1,2})|([1-5][.,]\d{1,2})\s*(?:stele|stars)""", RegexOption.IGNORE_CASE)
+              private val anyDecRe = Regex("""(?<![\d.,])([1-5][.,]\d{1,2})(?![\d.,])""")
+              private val notRating = Regex("""ron|lei|km|min|/|%|\+|\bh\b|x\d""", RegexOption.IGNORE_CASE)
+              private val legStart = Regex("""\d+\s*min""", RegexOption.IGNORE_CASE)
+
+              // ultima soluție: un număr zecimal 3–5 pe un rând fără sume/distanțe, înaintea primului traseu
+              private fun looseRating(text: String): Double? {
+                  val m = legStart.find(text)
+                  val head = if (m != null) text.substring(0, m.range.first) else text
+                  for (line in head.split('\n')) {
+                      if (notRating.containsMatchIn(line)) continue
+                      for (x in anyDecRe.findAll(line)) {
+                          val v = num(x.groupValues[1]) ?: continue
+                          if (v >= 3.0 && v <= 5.0) return v
+                      }
+                  }
+                  return null
+              }
+
               private fun readRating(text: String): Double? {
+                  val w = wordRatingRe.find(text)
+                  if (w != null) {
+                      val g = if (w.groupValues[1].isNotEmpty()) w.groupValues[1] else w.groupValues[2]
+                      val v = num(g)
+                      if (v != null && v >= 1.0 && v <= 5.0) return v
+                  }
                   val a = starRe.find(text)
                   if (a != null) {
                       val g = if (a.groupValues[1].isNotEmpty()) a.groupValues[1] else a.groupValues[2]
@@ -2749,7 +2776,7 @@ jobs:
                       val v = num(c.groupValues[1])
                       if (v != null && v >= 1.0 && v <= 5.0) return v
                   }
-                  return null
+                  return looseRating(text)
               }
 
               private val badWord = Regex("""accept|refuz|potrivire|curs[ăa]|lung[ăa]|distan|\bron\b|\blei\b|\bkm\b|\bmin\b|c[âa][șs]tig|exclusiv|\buber|\bbolt|\d+\s*%""", RegexOption.IGNORE_CASE)
@@ -2938,6 +2965,8 @@ jobs:
               private var ratePill: TextView? = null
               private var avoidView: TextView? = null
               private var overlayColor = 0
+              private var warnText = ""
+              private var warnStroke = false
               private var mapView: ImageView? = null
               private var geoNorm = ""
               private val geoCache = HashMap<String, GeoInfo?>()
@@ -3210,11 +3239,12 @@ jobs:
                   for (item in raw.split(',', ';', '\n')) {
                       val k = plain(item)
                       if (k.length >= 3 && hay.contains(k)) {
-                          av.text = "⚠ ZONĂ DE EVITAT: " + item.trim()
+                          av.text = "⚠ ZONĂ DE EVITAT: " + item.trim() + (if (warnText.isNotEmpty()) "\n" + warnText else "")
                           av.visibility = View.VISIBLE
                           val bgd = GradientDrawable()
                           bgd.setColor(Color.parseColor("#F0C62832"))
                           bgd.cornerRadius = dp(10).toFloat()
+                          if (warnStroke) bgd.setStroke(dp(5), Color.parseColor("#FFE066"))
                           overlay?.background = bgd
                           return
                       }
@@ -3582,6 +3612,15 @@ jobs:
                   val bg = GradientDrawable()
                   bg.setColor(color)
                   bg.cornerRadius = dp(10).toFloat()
+                  // avertizare: numerar sau rating sub prag → bordură galbenă groasă și text
+                  val minRate = Prefs.get(this, "minRate")
+                  val warns = ArrayList<String>()
+                  if (o.cash && Prefs.get(this, "cashWarn") >= 1.0) warns.add("NUMERAR")
+                  val rtw = o.rating
+                  if (rtw != null && minRate > 0.0 && rtw < minRate) warns.add("RATING MIC " + String.format(Locale("ro", "RO"), "%.2f", rtw))
+                  warnStroke = warns.isNotEmpty()
+                  warnText = if (warns.isEmpty()) "" else "⚠ " + warns.joinToString(" • ")
+                  if (warnStroke) bg.setStroke(dp(5), Color.parseColor("#FFE066"))
                   overlay?.background = bg
                   // insigne mari: numerar și stele
                   val cpv = cashPill
@@ -3609,7 +3648,15 @@ jobs:
                       }
                       brv.visibility = if (o.cash || rt != null) View.VISIBLE else View.GONE
                   }
-                  avoidView?.visibility = View.GONE
+                  val avw = avoidView
+                  if (avw != null) {
+                      if (warnText.isNotEmpty()) {
+                          avw.text = warnText
+                          avw.visibility = View.VISIBLE
+                      } else {
+                          avw.visibility = View.GONE
+                      }
+                  }
                   title?.text = "$word   profit ${fmt(r.net)}"
                   detail?.text = "${fmt(r.perKm)} /km  •  ${fmt(r.perHour)} /oră  •  combustibil ${fmt(r.fuel)}"
               }
