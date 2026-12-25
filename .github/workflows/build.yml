@@ -58,8 +58,8 @@ jobs:
                   applicationId = "ro.calculatorcursa"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 26
-                  versionName = "3.9"
+                  versionCode = 27
+                  versionName = "4.0"
               }
 
               // cheie de semnare fixă: actualizările se instalează peste aplicația existentă, fără ștergere
@@ -519,6 +519,7 @@ jobs:
                   Triple("minH", "Prag lei/oră (0 = ignorat)", "0"),
                   Triple("minRate", "Avertizare dacă rating-ul e sub (0 = fără)", "4.5"),
                   Triple("cashWarn", "Avertizare la plată în numerar (1 = da, 0 = nu)", "1"),
+                  Triple("farKm", "Avertizare întoarcere goală: destinația la peste (km de centru, 0 = fără)", "12"),
                   Triple("lowH", "Mesajul de după tură: „a fost mort” sub (lei/oră)", "55"),
                   Triple("highH", "Mesajul de după tură: „a rupt” peste (lei/oră)", "70")
               )
@@ -2814,6 +2815,39 @@ jobs:
                   })
                   col.addView(c)
 
+                  val hc = Ui.card(this)
+                  hc.addView(Ui.text(this, "CENTRUL ORAȘULUI", 12f, Ui.MUTED, true))
+                  val hi = Ui.text(this, "Punctul față de care se măsoară „cursă spre afara orașului”. Implicit centrul Bucureștiului. Stai în centrul orașului tău și apasă butonul ca să-l setezi.", 13f, Ui.MUTED)
+                  hi.setPadding(0, dp(6), 0, dp(6))
+                  hc.addView(hi)
+                  hc.addView(Ui.button(this, "Setează centrul = locul meu acum", false) {
+                      try {
+                          if (!hasLocationPermission()) {
+                              Toast.makeText(this, "Dă mai întâi permisiunea de locație (pornește o tură)", Toast.LENGTH_LONG).show()
+                          } else {
+                              val lmg = getSystemService(LOCATION_SERVICE) as LocationManager
+                              var loc: android.location.Location? = null
+                              for (pv in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
+                                  try {
+                                      val l = lmg.getLastKnownLocation(pv)
+                                      if (l != null && (loc == null || l.time > loc.time)) loc = l
+                                  } catch (e: SecurityException) {
+                                  }
+                              }
+                              if (loc == null) {
+                                  Toast.makeText(this, "Nu am încă o poziție. Deschide o hartă o clipă și încearcă din nou.", Toast.LENGTH_LONG).show()
+                              } else {
+                                  Prefs.save(this, "homeLat", loc.latitude.toString())
+                                  Prefs.save(this, "homeLon", loc.longitude.toString())
+                                  Toast.makeText(this, "Centru salvat", Toast.LENGTH_SHORT).show()
+                              }
+                          }
+                      } catch (e: Exception) {
+                          Toast.makeText(this, "Nu am putut citi locația", Toast.LENGTH_SHORT).show()
+                      }
+                  })
+                  col.addView(hc)
+
                   val zc = Ui.card(this)
                   zc.addView(Ui.text(this, "ZONE DE EVITAT", 12f, Ui.MUTED, true))
                   val zi = Ui.text(this, "Scrie cartiere sau străzi, separate prin virgulă (ex: Ferentari, Giulești, Rahova). Dacă destinația unei oferte conține unul dintre nume, oferta se colorează în roșu cu avertisment.", 13f, Ui.MUTED)
@@ -2870,7 +2904,7 @@ jobs:
                           Toast.makeText(this, "Nu pot deschide selectorul de fișiere", Toast.LENGTH_LONG).show()
                       }
                   })
-                  val ver = Ui.text(this, "FCM APP versiunea 3.9", 11f, Ui.MUTED)
+                  val ver = Ui.text(this, "FCM APP versiunea 4.0", 11f, Ui.MUTED)
                   ver.setPadding(0, dp(10), 0, 0)
                   bk.addView(ver)
                   col.addView(bk)
@@ -3119,7 +3153,7 @@ jobs:
           import java.util.Locale
           import java.text.Normalizer
 
-          class GeoInfo(val zone: String, val rel: String, val tile: Bitmap?)
+          class GeoInfo(val zone: String, val rel: String, val tile: Bitmap?, val lat: Double = 0.0, val lon: Double = 0.0)
 
           class RideAccessibilityService : AccessibilityService() {
 
@@ -3166,6 +3200,9 @@ jobs:
               private var avoidView: TextView? = null
               private var overlayColor = 0
               private var warnText = ""
+              private var farView: TextView? = null
+              private var curOffer: Offer? = null
+              private var curResult: Result? = null
               private var warnStroke = false
               private var mapView: ImageView? = null
               private var geoNorm = ""
@@ -3409,6 +3446,8 @@ jobs:
                   lastKey = key
 
                   val r = Calc.compute(this, offer)
+                  curOffer = offer
+                  curResult = r
                   Log.d(tag, "oferta=$offer rezultat=$r")
                   geoNorm = ""
                   show(offer, r)
@@ -3424,6 +3463,36 @@ jobs:
               private fun plain(s: String): String {
                   val d = Normalizer.normalize(s, Normalizer.Form.NFD)
                   return d.lowercase().filter { it in 'a'..'z' || it in '0'..'9' }
+              }
+
+              // cursă spre marginea orașului: întoarcerea probabil goală, cu cost estimat
+              private fun checkFar(info: GeoInfo) {
+                  val fv = farView ?: return
+                  val o = curOffer ?: return
+                  val r = curResult ?: return
+                  if (info.lat == 0.0 && info.lon == 0.0) return
+                  val farKm = Prefs.get(this, "farKm")
+                  if (farKm <= 0.0) return
+                  val sp = getSharedPreferences("cfg2", MODE_PRIVATE)
+                  val hLat = (sp.getString("homeLat", "44.4268") ?: "44.4268").toDoubleOrNull() ?: 44.4268
+                  val hLon = (sp.getString("homeLon", "26.1025") ?: "26.1025").toDoubleOrNull() ?: 26.1025
+                  val res = FloatArray(1)
+                  android.location.Location.distanceBetween(hLat, hLon, info.lat, info.lon, res)
+                  val dKm = res[0] / 1000.0
+                  if (dKm < farKm) {
+                      fv.visibility = View.GONE
+                      return
+                  }
+                  // distanța pe drum ≈ 1,3 × linia dreaptă
+                  val retKm = dKm * 1.3
+                  val retFuel = retKm * Prefs.get(this, "cons") / 100.0 * Prefs.get(this, "price")
+                  val income = o.fare
+                  val perKm2 = income / (o.pickupKm + o.tripKm + retKm)
+                  val net2 = r.net - retFuel
+                  val ro = Locale("ro", "RO")
+                  fv.text = "↩ SPRE AFARA ORAȘULUI (" + String.format(ro, "%.0f", dKm) + " km de centru) – întoarcere probabil goală ~" +
+                      String.format(ro, "%.0f", retKm) + " km\ncu întoarcerea: " + String.format(ro, "%.2f", perKm2) + " lei/km • profit " + String.format(ro, "%.1f", net2)
+                  fv.visibility = View.VISIBLE
               }
 
               // zone de evitat: listă separată prin virgulă, setată în aplicație
@@ -3482,6 +3551,7 @@ jobs:
                   val z = if (info.zone.isNotEmpty()) info.zone else dest
                   zoneView?.text = "→ " + z + info.rel
                   checkAvoid(dest + " " + z)
+                  checkFar(info)
                   val t = info.tile
                   if (t != null) {
                       mapView?.setImageBitmap(t)
@@ -3545,7 +3615,7 @@ jobs:
                           lastErr = "hartă: " + e.toString().take(50)
                           null
                       }
-                      return GeoInfo(zone, rel, tile)
+                      return GeoInfo(zone, rel, tile, a.latitude, a.longitude)
                   } catch (e: Exception) {
                       lastErr = "geo: " + e.toString().take(60)
                       return null
@@ -3755,6 +3825,11 @@ jobs:
                       br.addView(rp, pl)
                       colv.addView(br)
 
+                      val fvw = TextView(this)
+                      fvw.setTextColor(Color.parseColor("#FFE066"))
+                      fvw.textSize = 15f
+                      fvw.setTypeface(Typeface.DEFAULT_BOLD)
+                      fvw.visibility = View.GONE
                       val av = TextView(this)
                       av.setTextColor(Color.WHITE)
                       av.textSize = 17f
@@ -3778,6 +3853,7 @@ jobs:
                       colv.addView(t)
                       colv.addView(d)
                       colv.addView(zv)
+                      colv.addView(fvw)
                       box.addView(colv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
                       val lp = WindowManager.LayoutParams(
@@ -3803,6 +3879,7 @@ jobs:
                           cashPill = cp
                           ratePill = rp
                           avoidView = av
+                          farView = fvw
                       } catch (e: Exception) {
                           Log.e(tag, "overlay: $e")
                           return
@@ -3848,6 +3925,7 @@ jobs:
                       }
                       brv.visibility = if (o.cash || rt != null) View.VISIBLE else View.GONE
                   }
+                  farView?.visibility = View.GONE
                   val avw = avoidView
                   if (avw != null) {
                       if (warnText.isNotEmpty()) {
@@ -3883,6 +3961,7 @@ jobs:
                   cashPill = null
                   ratePill = null
                   avoidView = null
+                  farView = null
                   geoNorm = ""
                   lastKey = ""
               }
