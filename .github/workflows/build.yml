@@ -58,8 +58,8 @@ jobs:
                   applicationId = "ro.calculatorcursa"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 25
-                  versionName = "3.8"
+                  versionCode = 26
+                  versionName = "3.9"
               }
 
               // cheie de semnare fixă: actualizările se instalează peste aplicația existentă, fără ștergere
@@ -316,6 +316,192 @@ jobs:
               <stroke android:width="1dp" android:color="#2A303C" />
           </shape>
           EOF
+          cat > app/src/main/java/ro/calculatorcursa/ShiftSummary.kt <<'EOF'
+          package ro.calculatorcursa
+
+          import android.app.Dialog
+          import android.content.Context
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.drawable.ColorDrawable
+          import android.graphics.drawable.GradientDrawable
+          import android.view.Gravity
+          import android.view.View
+          import android.view.ViewGroup
+          import android.view.Window
+          import android.widget.FrameLayout
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import java.util.Random
+
+          // artificii: rafale de particule colorate care se sting
+          class FireworksView(ctx: Context, private val colors: IntArray, private val bursts: Int, private val power: Float) : View(ctx) {
+              private class P(var x: Float, var y: Float, var vx: Float, var vy: Float, var life: Float, val color: Int, val size: Float)
+
+              private val parts = ArrayList<P>()
+              private val rnd = Random()
+              private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+              private var t0 = 0L
+              private var last = 0L
+              private var spawned = 0
+
+              override fun onAttachedToWindow() {
+                  super.onAttachedToWindow()
+                  t0 = System.currentTimeMillis()
+                  last = t0
+                  postInvalidateOnAnimation()
+              }
+
+              private fun burst() {
+                  val w = width.toFloat()
+                  val h = height.toFloat()
+                  if (w <= 0f || h <= 0f) return
+                  val cx = w * (0.15f + rnd.nextFloat() * 0.7f)
+                  val cy = h * (0.12f + rnd.nextFloat() * 0.45f)
+                  val col = colors[rnd.nextInt(colors.size)]
+                  val n = (26 + rnd.nextInt(16))
+                  val dens = resources.displayMetrics.density
+                  for (i in 0 until n) {
+                      val a = (Math.PI * 2.0 * i / n) + rnd.nextDouble() * 0.2
+                      val sp = (90f + rnd.nextFloat() * 170f) * power * dens
+                      parts.add(P(cx, cy, (Math.cos(a) * sp).toFloat(), (Math.sin(a) * sp).toFloat(), 1f, col, (2.2f + rnd.nextFloat() * 2.6f) * dens))
+                  }
+              }
+
+              override fun onDraw(c: Canvas) {
+                  val now = System.currentTimeMillis()
+                  val dt = (now - last) / 1000f
+                  last = now
+                  val el = now - t0
+                  while (spawned < bursts && el >= spawned * 520L) {
+                      burst()
+                      spawned++
+                  }
+                  val g = 260f * resources.displayMetrics.density * power
+                  val it = parts.iterator()
+                  while (it.hasNext()) {
+                      val p = it.next()
+                      p.life -= dt * 0.55f
+                      if (p.life <= 0f) {
+                          it.remove()
+                          continue
+                      }
+                      p.vx *= (1f - 0.9f * dt)
+                      p.vy = p.vy * (1f - 0.9f * dt) + g * dt
+                      p.x += p.vx * dt
+                      p.y += p.vy * dt
+                      paint.color = p.color
+                      paint.alpha = (255f * Math.min(1f, p.life * 1.4f)).toInt()
+                      c.drawCircle(p.x, p.y, p.size * (0.5f + p.life * 0.5f), paint)
+                  }
+                  if (spawned < bursts || parts.isNotEmpty()) postInvalidateOnAnimation()
+              }
+          }
+
+          object ShiftSummary {
+              fun show(ctx: Context, s: Shift) {
+                  val inc = s.bolt + s.uber
+                  val workH = (s.end - s.start - s.pausedMs) / 3600000.0
+                  val perH = if (workH > 0.05) inc / workH else 0.0
+                  val low = Prefs.get(ctx, "lowH")
+                  val high = Prefs.get(ctx, "highH")
+
+                  val hasInc = inc != 0.0 && workH > 0.05
+                  val msg: String
+                  val emoji: String
+                  val c1: String
+                  val c2: String
+                  val edge: String
+                  val fx: IntArray
+                  val bursts: Int
+                  val power: Float
+                  if (!hasInc) {
+                      msg = "Tură încheiată"
+                      emoji = "🏁"
+                      c1 = "#1F2530"; c2 = "#12151C"; edge = "#8A93A3"
+                      fx = intArrayOf(Color.parseColor("#8A93A3"), Color.WHITE)
+                      bursts = 2; power = 0.7f
+                  } else if (perH < low) {
+                      msg = "A fost mort azi"
+                      emoji = "💀"
+                      c1 = "#3A1D22"; c2 = "#1C1216"; edge = "#FF5C6C"
+                      fx = intArrayOf(Color.parseColor("#FF5C6C"), Color.parseColor("#8A93A3"), Color.parseColor("#6C7BFF"))
+                      bursts = 2; power = 0.7f
+                  } else if (perH > high) {
+                      msg = "A rupt azi!"
+                      emoji = "🔥"
+                      c1 = "#14502F"; c2 = "#0B2214"; edge = "#C6FF3D"
+                      fx = intArrayOf(Color.parseColor("#C6FF3D"), Color.parseColor("#FFE066"), Color.parseColor("#3DDC97"), Color.parseColor("#FF5C6C"), Color.parseColor("#6CB8FF"), Color.WHITE)
+                      bursts = 12; power = 1.15f
+                  } else {
+                      msg = "Nu prea a avut chef"
+                      emoji = "😐"
+                      c1 = "#46340A"; c2 = "#241A06"; edge = "#FFB020"
+                      fx = intArrayOf(Color.parseColor("#FFB020"), Color.parseColor("#FFE066"), Color.WHITE)
+                      bursts = 5; power = 0.9f
+                  }
+
+                  val d = Dialog(ctx, android.R.style.Theme_Translucent_NoTitleBar)
+                  d.requestWindowFeature(Window.FEATURE_NO_TITLE)
+                  val root = FrameLayout(ctx)
+                  root.setBackgroundColor(Color.parseColor("#D9000000"))
+                  root.addView(FireworksView(ctx, fx, bursts, power), FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+                  val card = LinearLayout(ctx)
+                  card.orientation = LinearLayout.VERTICAL
+                  card.gravity = Gravity.CENTER_HORIZONTAL
+                  card.setPadding(Ui.dp(ctx, 22), Ui.dp(ctx, 26), Ui.dp(ctx, 22), Ui.dp(ctx, 18))
+                  val bg = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.parseColor(c1), Color.parseColor(c2)))
+                  bg.cornerRadius = Ui.dp(ctx, 28).toFloat()
+                  bg.setStroke(Ui.dp(ctx, 3), Color.parseColor(edge))
+                  card.background = bg
+
+                  val em = TextView(ctx)
+                  em.text = emoji
+                  em.textSize = 54f
+                  em.gravity = Gravity.CENTER
+                  card.addView(em)
+
+                  val mt = Ui.text(ctx, msg, 28f, Color.parseColor(edge), true)
+                  mt.gravity = Gravity.CENTER
+                  mt.setPadding(0, Ui.dp(ctx, 4), 0, Ui.dp(ctx, 10))
+                  card.addView(mt)
+
+                  val total = Ui.text(ctx, Ui.num(inc, 2) + " lei", 40f, Color.WHITE, true)
+                  total.gravity = Gravity.CENTER
+                  card.addView(total)
+                  val cap = Ui.text(ctx, "ÎNCASAT ÎN TURĂ", 11f, Ui.MUTED, true)
+                  cap.gravity = Gravity.CENTER
+                  cap.setPadding(0, 0, 0, Ui.dp(ctx, 14))
+                  card.addView(cap)
+
+                  val row = LinearLayout(ctx)
+                  row.orientation = LinearLayout.HORIZONTAL
+                  fun add(label: String, value: String, color: Int) {
+                      val t = Ui.tile(ctx, label, value, color)
+                      val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                      lp.setMargins(Ui.dp(ctx, 4), 0, Ui.dp(ctx, 4), 0)
+                      row.addView(t, lp)
+                  }
+                  add("KM", Ui.num(s.km, 1), Color.WHITE)
+                  add("LEI / ORĂ", if (hasInc) Ui.num(perH, 1) else "—", Color.parseColor(edge))
+                  add("ORE", Ui.num(Math.max(workH, 0.0), 1) + " h", Color.WHITE)
+                  card.addView(row)
+
+                  card.addView(Ui.button(ctx, "Gata", true) { d.dismiss() })
+
+                  val lp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                  lp.gravity = Gravity.CENTER
+                  lp.setMargins(Ui.dp(ctx, 20), 0, Ui.dp(ctx, 20), 0)
+                  root.addView(card, lp)
+                  d.setContentView(root)
+                  d.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                  d.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                  d.show()
+              }
+          }
+          EOF
           cat > app/src/main/java/ro/calculatorcursa/Calc.kt <<'EOF'
           package ro.calculatorcursa
 
@@ -332,7 +518,9 @@ jobs:
                   Triple("minKm", "Prag lei/km (încasare ÷ km total)", "2.5"),
                   Triple("minH", "Prag lei/oră (0 = ignorat)", "0"),
                   Triple("minRate", "Avertizare dacă rating-ul e sub (0 = fără)", "4.5"),
-                  Triple("cashWarn", "Avertizare la plată în numerar (1 = da, 0 = nu)", "1")
+                  Triple("cashWarn", "Avertizare la plată în numerar (1 = da, 0 = nu)", "1"),
+                  Triple("lowH", "Mesajul de după tură: „a fost mort” sub (lei/oră)", "55"),
+                  Triple("highH", "Mesajul de după tură: „a rupt” peste (lei/oră)", "70")
               )
 
               fun raw(ctx: Context, key: String): String {
@@ -1736,12 +1924,24 @@ jobs:
                       { b, u ->
                           Store.endShift(this, b, u)
                           show(0)
+                          showSummary()
                       },
                       {
                           Store.endShift(this, null, null)
                           show(0)
+                          showSummary()
                       }
                   )
+              }
+
+              // chenarul cu rezultatul turei abia încheiate
+              private fun showSummary() {
+                  val s = Store.shifts(this).firstOrNull() ?: return
+                  if (System.currentTimeMillis() - s.end > 15000L) return
+                  try {
+                      ShiftSummary.show(this, s)
+                  } catch (e: Exception) {
+                  }
               }
 
               override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -2670,7 +2870,7 @@ jobs:
                           Toast.makeText(this, "Nu pot deschide selectorul de fișiere", Toast.LENGTH_LONG).show()
                       }
                   })
-                  val ver = Ui.text(this, "FCM APP versiunea 3.8", 11f, Ui.MUTED)
+                  val ver = Ui.text(this, "FCM APP versiunea 3.9", 11f, Ui.MUTED)
                   ver.setPadding(0, dp(10), 0, 0)
                   bk.addView(ver)
                   col.addView(bk)
